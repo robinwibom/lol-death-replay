@@ -27,7 +27,7 @@ pub struct Settings {
     pub record_sound: bool,
     /// Record keys and clicks while the game is in front, for the replay's inputs overlay (inputs.rs).
     pub record_inputs: bool,
-    /// Recording height in pixels; 0 records at the monitor's native size.
+    /// Recording height in pixels: 1080, 1440 or 2160, never more than what's captured.
     pub height: u32,
     /// Not in the settings window: the main display is recorded unless settings.json says otherwise.
     pub monitor: u32,
@@ -114,7 +114,22 @@ pub fn load(app: &AppHandle) -> (Settings, bool) {
         s.clips_dir = videos.join("LoLDeathReplay");
     }
     s.max_folder_gb = s.max_folder_gb.min(MAX_FOLDER_GB); // older versions allowed up to 1000
+    s.drop_retired_options();
     (s, saved.is_none())
+}
+
+impl Settings {
+    /// Older versions offered 720p, Native (0) and 24 fps. 720p clips were barely smaller than
+    /// 1080p ones at the quality each size records at now (see recorder.rs), and 24 fps looked
+    /// choppy for 15% less, so they move up to 1080p and 30 fps. Native becomes 2160p, which
+    /// records at the screen's size on any smaller screen.
+    fn drop_retired_options(&mut self) {
+        self.height = match self.height {
+            0 => 2160,
+            h => h.max(1080),
+        };
+        self.fps = self.fps.max(30);
+    }
 }
 
 pub fn save(app: &AppHandle, s: &Settings) -> Result<(), String> {
@@ -159,5 +174,21 @@ mod tests {
         let s = Settings { before: 15.0, dynamic_clip: false, ..Default::default() };
         assert_eq!(s.before_death(25.0), 15.0);
         assert_eq!(s.max_before_death(), 15.0);
+    }
+
+    #[test]
+    fn retired_720p_native_and_24_fps_move_up() {
+        let mut old = Settings { height: 720, fps: 24, ..Default::default() };
+        old.drop_retired_options();
+        assert_eq!((old.height, old.fps), (1080, 30));
+        let mut native = Settings { height: 0, ..Default::default() };
+        native.drop_retired_options();
+        assert_eq!(native.height, 2160);
+        // The options still offered stay as they are.
+        for (height, fps) in [(1080, 30), (1440, 60), (2160, 120)] {
+            let mut s = Settings { height, fps, ..Default::default() };
+            s.drop_retired_options();
+            assert_eq!((s.height, s.fps), (height, fps));
+        }
     }
 }

@@ -307,6 +307,12 @@ impl Area {
         }
     }
 
+    /// How many pixels high it is now, while the game is running.
+    pub fn height(self) -> Option<u32> {
+        let r = self.rect(crate::win::league_window()? as HWND)?;
+        u32::try_from(r.bottom - r.top).ok().filter(|&h| h > 0)
+    }
+
     /// Where it is on the screen, in physical pixels (the app is DPI aware, like the cursor's position).
     fn rect(self, game: HWND) -> Option<RECT> {
         unsafe {
