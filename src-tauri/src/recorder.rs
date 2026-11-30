@@ -36,28 +36,45 @@ const H264_ENCODERS: [&str; 3] = ["h264_nvenc", "h264_amf", "h264_qsv"];
 const TO_PIPE: [&str; 10] =
     ["-an", "-flush_packets", "1", "-f", "matroska", "-cluster_size_limit", "0", "-write_crc32", "0", "pipe:1"];
 
-/// Constant quality 27 on every H.264 encoder: about 38% smaller than 23, and hard to tell apart
-/// in League (each step up is ~11% smaller). It sets both clip size and the memory the buffer takes.
+/// The quality value for an encoder recording `height` pixels high. It sets both clip size and the
+/// memory the buffer takes.
 ///
-/// AV1's scales differ: av1_nvenc's CQ 33-36 looked like h264_nvenc's 26-29 (the same VMAF), so
-/// 27 becomes 34. av1_amf takes AV1's own 0-255 quantizer, about 4 times the 0-63 one (34 -> 136).
-/// av1_qsv's -global_quality is its ICQ level on the same 1-51 scale as H.264's, so it gets 34 too.
+/// Each size aims at the same quality, a VMAF of about 96-97 at that size, measured on a League
+/// replay with each encoder's arguments below. More pixels hide more loss, so 4K takes a higher
+/// value than 1080p or 1440p for the same result: av1_nvenc 38 up to 1440p (20 MB a minute at
+/// 1080p30, 30 at 1440p30) and 43 above (38 at 2160p30). Each step from there is about 10%
+/// smaller and costs more than 1 VMAF point in the busiest scenes, such as teamfights.
+///
+/// H.264 needs a lower value for the same quality: h264_nvenc's 29 and 33 match av1_nvenc's 38
+/// and 43, at about 1.5 times the size. The AMD and Intel encoders weren't measured and move by
+/// the same steps. av1_amf takes AV1's own 0-255 quantizer, about 4 times the 0-63 one (38 -> 152).
+/// av1_qsv's -global_quality is its ICQ level on the same 1-51 scale as H.264's, and gets
+/// av1_nvenc's values.
+fn quality(encoder: &str, height: u32) -> u32 {
+    let large = height >= 2160;
+    match encoder {
+        "av1_nvenc" | "av1_qsv" => if large { 43 } else { 38 },
+        "av1_amf" => if large { 172 } else { 152 },
+        _ => if large { 33 } else { 29 },
+    }
+}
+
+/// The encoder's arguments when recording `height` pixels high (see `quality`).
 ///
 /// `-delay 0` stops NVENC holding frames back before handing them out (by default ~10 frames for
 /// H.264 and ~21 for AV1 at 30 fps). A clip's start is timed by when frames arrive here
 /// (`Ring::capture_origin`), so every frame held back made the sound start that much early: about
 /// 1 s with AV1 in a real game.
-fn encoder_args(encoder: &str) -> &'static [&'static str] {
-    match encoder {
-        "av1_nvenc" => &["-preset", "p4", "-rc", "vbr", "-cq", "34", "-delay", "0"],
-        "av1_amf" => &["-quality", "speed", "-rc", "cqp", "-qp_i", "136", "-qp_p", "136"],
-        "av1_qsv" => &["-preset", "veryfast", "-global_quality", "34"],
-        "h264_nvenc" => &["-preset", "p4", "-rc", "vbr", "-cq", "27", "-delay", "0"],
-        "h264_amf" => &["-quality", "speed", "-rc", "cqp", "-qp_i", "27", "-qp_p", "27"],
-        "h264_qsv" => &["-preset", "veryfast", "-global_quality", "27"],
-        "libx264" => &["-preset", "ultrafast", "-crf", "27", "-tune", "zerolatency"],
+fn encoder_args(encoder: &str, height: u32) -> Vec<String> {
+    let q = quality(encoder, height).to_string();
+    let args: &[&str] = match encoder {
+        "av1_nvenc" | "h264_nvenc" => &["-preset", "p4", "-rc", "vbr", "-cq", &q, "-delay", "0"],
+        "av1_amf" | "h264_amf" => &["-quality", "speed", "-rc", "cqp", "-qp_i", &q, "-qp_p", &q],
+        "av1_qsv" | "h264_qsv" => &["-preset", "veryfast", "-global_quality", &q],
+        "libx264" => &["-preset", "ultrafast", "-crf", &q, "-tune", "zerolatency"],
         _ => &[],
-    }
+    };
+    args.iter().map(|a| a.to_string()).collect()
 }
 
 /// The ffmpeg shipped next to the app, or the one on PATH when running from source.
@@ -131,7 +148,7 @@ fn encoder_works(ffmpeg_exe: &Path, encoder: &str) -> bool {
     ffmpeg(ffmpeg_exe)
         .args(["-loglevel", "error", "-f", "lavfi", "-i", "color=s=256x256:d=0.2"])
         .args(["-vf", "format=nv12", "-c:v", encoder])
-        .args(encoder_args(encoder))
+        .args(encoder_args(encoder, 1080))
         .args(["-f", "matroska", "-"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -363,12 +380,11 @@ impl Recorder {
         };
         let pix = if encoder == "libx264" { "yuv420p" } else { "nv12" };
         // Never upscale: 1440p on a 1080p screen records at 1080p (ih = the captured height).
-        let scale = if s.height > 0 {
-            format!("scale=-2:'min({},ih)':flags=fast_bilinear,", s.height)
-        } else {
-            String::new()
-        };
-        // Room for the longest clip a death can ask for. It's memory (about 0.8 MB a second at
+        let scale = format!("scale=-2:'min({},ih)':flags=fast_bilinear,", s.height);
+        // The height actually recorded picks the quality value; without the captured size (no
+        // game window yet), the setting's.
+        let height = inputs::Area::of_capture(capture).height().map_or(s.height, |h| s.height.min(h));
+        // Room for the longest clip a death can ask for. It's memory (about 0.35 MB a second at
         // 1080p30), so the full minute is only kept with "Include the whole fight" on.
         let keep = Duration::from_secs_f64(s.max_before_death() + s.after + KEEP_MARGIN);
 
@@ -376,7 +392,7 @@ impl Recorder {
             .args(["-loglevel", "warning"])
             .args(&input)
             .args(["-vf", &format!("{scale}format={pix}"), "-c:v", encoder])
-            .args(encoder_args(encoder))
+            .args(encoder_args(encoder, height))
             .args(["-g", &s.fps.to_string()]) // a keyframe every second
             .args(TO_PIPE)
             .stdin(Stdio::piped())
@@ -398,9 +414,9 @@ impl Recorder {
         let inputs = s.record_inputs.then(|| inputs::Capture::start(keep, inputs::Area::of_capture(capture)));
 
         crate::log(&format!(
-            "Recording started ({capture}, {encoder}, {} fps, {}p, {}, keeping the last {:.0}s in memory)",
+            "Recording started ({capture}, {encoder} at {}, {} fps, {height}p, {}, keeping the last {:.0}s in memory)",
+            quality(encoder, height),
             s.fps,
-            s.height,
             if sound.is_some() { "with sound" } else { "no sound" },
             keep.as_secs_f64()
         ));
@@ -649,7 +665,20 @@ mod tests {
     fn av1_comes_before_h264_unless_forced() {
         let all: Vec<_> = candidates().collect();
         assert_eq!(all, ["av1_nvenc", "av1_amf", "av1_qsv", "h264_nvenc", "h264_amf", "h264_qsv"]);
-        assert!(all.iter().all(|e| !encoder_args(e).is_empty()));
+        assert!(all.iter().all(|e| !encoder_args(e, 1080).is_empty()));
+    }
+
+    #[test]
+    fn quality_eases_off_from_4k_up() {
+        // The same value up to 1440p; 4K and above hide more loss, so they take a higher one.
+        for encoder in ["av1_nvenc", "av1_amf", "av1_qsv", "h264_nvenc", "h264_amf", "h264_qsv", "libx264"] {
+            assert_eq!(quality(encoder, 1080), quality(encoder, 1440), "{encoder}");
+            assert!(quality(encoder, 2160) > quality(encoder, 1440), "{encoder}");
+        }
+        assert_eq!((quality("av1_nvenc", 1080), quality("av1_nvenc", 2160)), (38, 43));
+        assert_eq!((quality("h264_nvenc", 1080), quality("h264_nvenc", 2160)), (29, 33));
+        assert!(encoder_args("av1_nvenc", 1440).windows(2).any(|w| w == ["-cq", "38"]));
+        assert!(encoder_args("h264_amf", 2160).windows(2).any(|w| w == ["-qp_p", "33"]));
     }
 
     /// Records a few seconds through the real ffmpeg, the way a game is, and saves the end of it.
@@ -732,7 +761,7 @@ mod tests {
             let mut child = ffmpeg(&exe)
                 .args(["-loglevel", "error", "-re", "-f", "lavfi", "-i", "color=c=red:s=1280x720:r=30:d=4"])
                 .args(["-vf", "format=nv12", "-c:v", encoder])
-                .args(encoder_args(encoder))
+                .args(encoder_args(encoder, 720))
                 .args(["-g", "30"])
                 .args(TO_PIPE)
                 .stdout(Stdio::piped())
