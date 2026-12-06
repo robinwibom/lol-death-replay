@@ -246,13 +246,15 @@
   @keyframes pop { from { opacity: 0; transform: scale(0.95); } }
 
   /* Keys and clicks saved with the clip (src-tauri/src/inputs.rs), drawn over the video: the
-     last few keys in the top left (the "shutter"), and a ripple where each click was. */
+     last few keys centered at the top (the "shutter"), and a ripple where each click was. */
   #inputs { position: absolute; inset: 0; pointer-events: none; display: none; }
   body.has-inputs #inputs { display: block; }
   body.inputs-off #inputs { display: none; }
   #ripples { position: absolute; }
-  /* Placed and sized from the picture by drawKeys(): --k is a key's height. */
-  #shutter { position: absolute; --k: 24px; transition: transform 0.2s var(--ease); }
+  /* Placed and sized from the picture by drawKeys(): --k is a key's height. Its left edge is the
+     picture's middle, and --cx (minus half the keys' width) centers them on it. Every key's
+     transform adds --cx, so when the width changes they all slide to the new center together. */
+  #shutter { position: absolute; --k: 24px; --cx: 0px; transition: transform 0.2s var(--ease); }
   /* Out of the title's way while the controls show. */
   body.show #shutter { transform: translateY(24px); }
   .key {
@@ -271,21 +273,21 @@
     white-space: nowrap;
     color: rgba(255, 255, 255, 0.92);
     background: rgba(18, 18, 20, 0.72);
-    transform: translate(var(--x), var(--y));
+    transform: translate(calc(var(--x) + var(--cx)), var(--y));
     /* Moving between slots is movement on screen: ease-in-out. Transitions, not keyframes, so a
        quick run of presses retargets the slide instead of restarting it. */
     transition: transform 0.2s var(--ease-move), opacity 0.25s ease, background-color 0.15s ease, color 0.15s ease;
   }
   /* Comes in from the left, growing from 92% out of a fade (never from nothing). */
   @starting-style {
-    .key { opacity: 0; transform: translate(calc(var(--x) - var(--k) * 0.36), var(--y)) scale(0.92); }
+    .key { opacity: 0; transform: translate(calc(var(--x) + var(--cx) - var(--k) * 0.36), var(--y)) scale(0.92); }
   }
   /* Gold while held, on the instant it goes down (no transition: it marks the moment), back to
      plain glass when let go. */
   .key.on { background: var(--gold); color: #1c1c1e; transition: transform 0.2s var(--ease-move), opacity 0.25s ease; }
   .key .mod { font-weight: 600; opacity: 0.65; font-size: 0.8em; margin-right: 0.25em; }
   .key .n { font-weight: 600; opacity: 0.6; font-size: 0.8em; margin-left: 0.25em; display: inline-block; }
-  /* The last two slots step back, so the eye stays near the corner. */
+  /* The last two slots step back, so the eye stays near the newest key. */
   .key.dim1 { opacity: 0.65; }
   .key.dim2 { opacity: 0.35; }
   /* Held keys pushed out of the row wait in a column at its end, marked off by a faint line that
@@ -304,19 +306,19 @@
      ease-out); opacity has a soft tail. Pushed out by a new press is quicker than timing out. */
   .key.pushed {
     opacity: 0;
-    transform: translate(var(--x), var(--y)) scale(0.9);
+    transform: translate(calc(var(--x) + var(--cx)), var(--y)) scale(0.9);
     filter: blur(4px);
     transition: transform 0.26s var(--ease), opacity 0.22s ease, filter 0.22s var(--ease);
   }
   .key.expired {
     opacity: 0;
-    transform: translate(calc(var(--x) + var(--k) * 0.32), var(--y)) scale(0.94);
+    transform: translate(calc(var(--x) + var(--cx) + var(--k) * 0.32), var(--y)) scale(0.94);
     filter: blur(3px);
     transition: transform 0.34s var(--ease), opacity 0.3s ease, filter 0.3s var(--ease);
   }
   @media (prefers-reduced-motion: reduce) {
-    .key, .key.pushed, .key.expired { transition-property: opacity, background-color, color; transform: translate(var(--x), var(--y)); filter: none; }
-    @starting-style { .key { transform: translate(var(--x), var(--y)); } }
+    .key, .key.pushed, .key.expired { transition-property: opacity, background-color, color; transform: translate(calc(var(--x) + var(--cx)), var(--y)); filter: none; }
+    @starting-style { .key { transform: translate(calc(var(--x) + var(--cx)), var(--y)); } }
   }
   #inputs-btn { display: none; }
   body.has-inputs #inputs-btn { display: grid; }
@@ -484,8 +486,8 @@
   // src-tauri/src/inputs.rs. Everything is drawn from video.currentTime, so it follows seeking,
   // pausing and slow motion by itself.
   //
-  // Keys go in the "shutter", top left: the last MAX_KEYS presses in a row, newest in the corner.
-  // A new press comes in at the corner and pushes the rest along; the one past the end is pushed
+  // Keys go in the "shutter", centered at the top: the last MAX_KEYS presses in a row, newest on
+  // the left. A new press comes in on the left and pushes the rest along; the one past the end is pushed
   // out, and keys fade on their own FADE seconds after they're let go. A key still held when it's
   // pushed out (camera lock on Space, the scoreboard on Tab, a channel) isn't dropped: it jumps to
   // a column at the end of the row and stays there, gold, until it's let go.
@@ -624,7 +626,7 @@
     // Sized and placed from the picture: keys scale with it, within reason.
     const k = clamp(r.w * 0.022, 13, 30);
     shutter.style.setProperty('--k', `${k}px`);
-    shutter.style.left = `${r.x + Math.max(10, r.w * 0.012)}px`;
+    shutter.style.left = `${r.x + r.w / 2}px`;
     shutter.style.top = `${r.y + Math.max(8, r.h * 0.02)}px`;
     const gap = k * 0.14, rowH = k * 1.18;
 
@@ -664,7 +666,7 @@
       return e;
     };
 
-    // The row: newest in the corner, older ones pushed to the right.
+    // The row: newest on the left, older ones pushed to the right.
     let x = 0;
     row.slice().reverse().forEach((s, i) => {
       const e = place(s, x, 0);
@@ -675,16 +677,21 @@
       x += e.offsetWidth + gap;
     });
 
-    // The held column, at a fixed spot past where a full row ends, so a key jumps to a place the
-    // eye can learn; only a row wider than that pushes it further right. Keys stack down in the
-    // order they joined, so one joining never moves the others.
-    const colX = Math.max(k * 1.68 * MAX_KEYS, x + k * 0.55);
+    // The held column, just past where the row ends. Keys stack down in the order they joined, so
+    // one joining never moves the others.
+    const colX = x + k * 0.55;
+    let colW = 0;
     held.forEach((s, i) => {
       const e = place(s, colX, i * rowH);
       e.inRow = false;
       e.classList.remove('dim1', 'dim2');
       e.classList.add('pinned');
+      colW = Math.max(colW, e.offsetWidth);
     });
+
+    // Centered on the picture's middle, the held column included.
+    const width = held.length ? colX + colW : Math.max(0, x - gap);
+    shutter.style.setProperty('--cx', `${-width / 2}px`);
   }
 
   function drawInputs(t) {
