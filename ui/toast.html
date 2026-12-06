@@ -23,15 +23,17 @@
     color: #f2f2f3;
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
     white-space: nowrap;
-    animation: in 0.18s cubic-bezier(0.23, 1, 0.32, 1), out 0.2s ease-in 1.25s forwards;
+    animation: in 0.18s cubic-bezier(0.23, 1, 0.32, 1), out 0.2s ease-in var(--fade-at, 1.25s) forwards;
   }
+  /* By the tray: at the window's right edge, nearest the tray. */
+  body.end { justify-items: end; }
   .pill svg { color: #f5c542; flex: none; }
   .pill.error svg { display: none; }
   .pill.error { padding-left: 16px; }
   @keyframes in { from { opacity: 0; transform: translateY(-6px) scale(0.96); } }
   @keyframes out { to { opacity: 0; } }
   @media (prefers-reduced-motion: reduce) {
-    .pill { animation: out 0.2s ease-in 1.25s forwards; }
+    .pill { animation: out 0.2s ease-in var(--fade-at, 1.25s) forwards; }
   }
 </style>
 </head>
@@ -43,9 +45,16 @@
 <script>
   // ?text=... sets the message. "Saved" and "Up to date" (the tray's update check) get the
   // checkmark; anything else is news or a failure and shows without it.
-  const text = new URLSearchParams(location.search).get('text');
+  // ?hold=... is how long it shows (ms; src-tauri/src/toast.rs closes it then): it fades just before.
+  // ?align=end puts it at the right edge, by the tray.
+  const params = new URLSearchParams(location.search);
+  const text = params.get('text');
   if (text) document.getElementById('text').textContent = text;
-  document.getElementById('pill').classList.toggle('error', Boolean(text) && !['Saved', 'Up to date'].includes(text));
+  const hold = parseInt(params.get('hold'), 10);
+  if (hold > 0) document.body.style.setProperty('--fade-at', `${Math.max(0, hold - 250)}ms`);
+  document.body.classList.toggle('end', params.get('align') === 'end');
+  const good = !text || text === 'Saved' || text.startsWith('Up to date');
+  document.getElementById('pill').classList.toggle('error', !good);
 </script>
 </body>
 </html>
