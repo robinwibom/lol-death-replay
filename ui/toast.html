@@ -41,10 +41,11 @@
     <span id="text">Saved</span>
   </div>
 <script>
-  // ?text=... sets the message; anything but "Saved" is a failure and shows without the checkmark.
+  // ?text=... sets the message. "Saved" and "Up to date" (the tray's update check) get the
+  // checkmark; anything else is news or a failure and shows without it.
   const text = new URLSearchParams(location.search).get('text');
   if (text) document.getElementById('text').textContent = text;
-  document.getElementById('pill').classList.toggle('error', Boolean(text) && text !== 'Saved');
+  document.getElementById('pill').classList.toggle('error', Boolean(text) && !['Saved', 'Up to date'].includes(text));
 </script>
 </body>
 </html>

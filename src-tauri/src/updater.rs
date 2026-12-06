@@ -1,6 +1,7 @@
 //! The update check: asks the newest GitHub release at startup and then at most once a day whether
-//! there's a newer version. Never during a game, and never installs by itself: a newer version is
-//! offered in the tray menu and the settings window, and installed when the user picks it.
+//! there's a newer version, or right away from the tray's "Check for updates". Never during a game
+//! by itself, and never installs by itself: a newer version is offered in the tray menu and the
+//! settings window, and installed when the user picks it.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -22,13 +23,15 @@ pub struct UpdateState {
     /// The newer version on offer, if any.
     available: Mutex<Option<String>>,
     item: MenuItem<Wry>,
+    /// The tray's "Check for updates", greyed out while a check it started runs.
+    check_item: MenuItem<Wry>,
     menu: Menu<Wry>,
 }
 
 impl UpdateState {
     /// `item` is the tray menu's update entry; it's only added to `menu` once there's an update.
-    pub fn new(item: MenuItem<Wry>, menu: Menu<Wry>) -> Self {
-        Self { available: Mutex::new(None), item, menu }
+    pub fn new(item: MenuItem<Wry>, check_item: MenuItem<Wry>, menu: Menu<Wry>) -> Self {
+        Self { available: Mutex::new(None), item, check_item, menu }
     }
 }
 
@@ -82,27 +85,54 @@ pub fn run(app: AppHandle) {
         let now = now();
         // The game answering means one is in progress (loading screen aside).
         if is_due(last_time, now) && now >= retry_at && game.get("activeplayer").is_none() {
-            match check(&app) {
-                Ok(available) => {
-                    match &available {
-                        Some(version) => {
-                            crate::log(&format!("Update available: {version}"));
-                            offer(&app, version);
-                        }
-                        None => withdraw(&app),
-                    }
-                    last_time = Some(now);
-                    save(&app, &LastCheck { time: now, available });
-                }
-                Err(e) => {
-                    crate::log(&format!("Update check failed: {e}"));
-                    retry_at = now + RETRY_AFTER_ERROR;
-                }
+            match check_and_offer(&app, now) {
+                Ok(_) => last_time = Some(now),
+                Err(_) => retry_at = now + RETRY_AFTER_ERROR,
             }
         }
         thread::sleep(Duration::from_secs(10 * 60));
     }
 }
+
+/// Asks GitHub now: offers what it finds (or withdraws an offer that's gone) and remembers when.
+fn check_and_offer(app: &AppHandle, now: u64) -> Result<Option<String>, String> {
+    let result = check(app);
+    match &result {
+        Ok(available) => {
+            match available {
+                Some(version) => {
+                    crate::log(&format!("Update available: {version}"));
+                    offer(app, version);
+                }
+                None => withdraw(app),
+            }
+            save(app, &LastCheck { time: now, available: available.clone() });
+        }
+        Err(e) => crate::log(&format!("Update check failed: {e}")),
+    }
+    result
+}
+
+/// The tray's "Check for updates": checks now, even during a game (it was asked for), and says
+/// what it found in a toast. Blocks while GitHub answers, so it's called on a thread of its own.
+pub fn check_from_tray(app: &AppHandle) {
+    let item = &app.state::<UpdateState>().check_item;
+    let _ = item.set_enabled(false);
+    let _ = item.set_text("Checking for updates...");
+    let message = match check_and_offer(app, now()) {
+        Ok(Some(version)) => format!("v{version} is available"),
+        Ok(None) => UP_TO_DATE.to_string(),
+        Err(_) => "Couldn't check for updates".to_string(),
+    };
+    crate::toast::show(app, &message);
+    let _ = item.set_text(CHECK_TEXT);
+    let _ = item.set_enabled(true);
+}
+
+/// The tray item's text.
+pub const CHECK_TEXT: &str = "Check for updates";
+/// The toast when there's nothing newer; ui/toast.html gives it a tick, as a good outcome.
+const UP_TO_DATE: &str = "Up to date";
 
 /// The newer version, if there is one.
 fn check(app: &AppHandle) -> Result<Option<String>, String> {
