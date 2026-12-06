@@ -114,17 +114,22 @@ fn check_and_offer(app: &AppHandle, now: u64) -> Result<Option<String>, String> 
 }
 
 /// The tray's "Check for updates": checks now, even during a game (it was asked for), and says
-/// what it found in a toast. Blocks while GitHub answers, so it's called on a thread of its own.
+/// what it found in a toast by the tray, where the eye is after the click. A toast says it's
+/// checking straight away (the menu has closed, so its greyed item isn't seen), and the answer
+/// replaces it. Blocks while GitHub answers, so it's called on a thread of its own.
 pub fn check_from_tray(app: &AppHandle) {
+    use crate::toast::{show_at, Place};
     let item = &app.state::<UpdateState>().check_item;
     let _ = item.set_enabled(false);
     let _ = item.set_text("Checking for updates...");
+    // Up until the answer comes, which replaces it; long enough for a slow GitHub.
+    show_at(app, "Checking for updates...", Place::ByTray, Duration::from_secs(20));
     let message = match check_and_offer(app, now()) {
         Ok(Some(version)) => format!("v{version} is available"),
-        Ok(None) => UP_TO_DATE.to_string(),
+        Ok(None) => format!("{UP_TO_DATE} (v{})", app.package_info().version),
         Err(_) => "Couldn't check for updates".to_string(),
     };
-    crate::toast::show(app, &message);
+    show_at(app, &message, Place::ByTray, Duration::from_secs(3));
     let _ = item.set_text(CHECK_TEXT);
     let _ = item.set_enabled(true);
 }
