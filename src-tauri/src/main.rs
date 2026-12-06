@@ -248,6 +248,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let replay_item = MenuItem::with_id(app, "replay", "Replay last death", true, None::<&str>)?;
     // Added to the menu only once there's an update.
     let update_item = MenuItem::with_id(app, "update", "Update", true, None::<&str>)?;
+    let check_item = MenuItem::with_id(app, "check-update", updater::CHECK_TEXT, true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -256,6 +257,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             &replay_item,
             &MenuItem::with_id(app, "clips", "Open clips folder", true, None::<&str>)?,
             &MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?,
+            &check_item,
             &PredefinedMenuItem::separator(app)?,
             &MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?,
         ],
@@ -268,7 +270,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         recording: Mutex::new(None),
         save_key: Mutex::new(None),
     });
-    app.manage(updater::UpdateState::new(update_item, menu.clone()));
+    app.manage(updater::UpdateState::new(update_item, check_item, menu.clone()));
     refresh_replay_item(app.handle());
     TrayIconBuilder::with_id("tray")
         .icon(app.default_window_icon().cloned().ok_or("no app icon")?)
@@ -284,6 +286,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             // Normally greyed out with no clips; this catches a clip deleted while the menu was open.
             "replay" => replay_last(app).unwrap_or_else(|e| log(&e)),
             "update" => drop(tauri::async_runtime::spawn(updater::install(app.clone()))),
+            "check-update" => {
+                let app = app.clone();
+                std::thread::spawn(move || updater::check_from_tray(&app));
+            }
             "clips" => open_clips_folder(app.clone()),
             "settings" => open_settings(app),
             "quit" => app.exit(0),
